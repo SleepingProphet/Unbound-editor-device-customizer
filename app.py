@@ -979,7 +979,7 @@ class SettingsTab(QWidget):
         # ── Window ────────────────────────────────────────────────────────────
         win_group = QGroupBox("Window")
         win_layout = QVBoxLayout(win_group)
-        self.close_minimizes = QCheckBox("Close button keeps the app running (minimizes to the taskbar)")
+        self.close_minimizes = QCheckBox("Close button keeps the app running in the system tray (little arrow by the clock)")
         self.close_minimizes.setChecked(bool(config.get("ui", {}).get("close_minimizes", True)))
         self.close_minimizes.toggled.connect(self._ui_edited)
         win_layout.addWidget(self.close_minimizes)
@@ -1544,6 +1544,7 @@ class MainWindow(QMainWindow):
         self.overlay = overlay_mod.PressOverlay(self._config)
         self.settings_tab.overlay_changed.connect(self.overlay.apply_settings)
         self._quitting = False
+        self._tray_hint_shown = False
         self.settings_tab.quit_requested.connect(self.quit_app)
         self._setup_tray()
         self.settings_tab.overlay_preview.connect(self._preview_overlay)
@@ -1777,12 +1778,21 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def closeEvent(self, event):
-        """The X button minimizes (the app must keep running for the device to work)
-        unless the user turned that off, chose Quit, or the OS is shutting down."""
+        """The X button hides the window to the system tray (the app must keep running for
+        the device to work) unless the user turned that off, chose Quit, or the OS is
+        shutting down. Without a system tray there would be no way back, so we minimize."""
         keep = bool(self._config.get("ui", {}).get("close_minimizes", True))
         if keep and not self._quitting and not QGuiApplication.instance().isSavingSession():
             event.ignore()
-            self.showMinimized()
+            if self._tray is not None:
+                self.hide()
+                if not self._tray_hint_shown:
+                    self._tray_hint_shown = True
+                    self._tray.showMessage("Unbound is still running",
+                                           "Your buttons keep working. Right-click this icon to quit.",
+                                           QSystemTrayIcon.MessageIcon.Information, 4000)
+            else:
+                self.showMinimized()
             return
         self._quitting = True
         if self._tray is not None:
