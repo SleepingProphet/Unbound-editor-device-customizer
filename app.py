@@ -3,14 +3,14 @@
 import sys
 
 from PyQt6.QtCore import Qt, pyqtSignal, QObject
-from PyQt6.QtGui import QFont, QPainter, QColor, QBrush, QPen
+from PyQt6.QtGui import QFont, QPainter, QColor, QBrush, QPen, QIcon, QPixmap, QGuiApplication, QAction
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QPushButton, QLabel, QComboBox, QLineEdit,
     QGroupBox, QStackedWidget, QSlider,
     QTabWidget, QTabBar, QInputDialog, QMessageBox, QFileDialog, QSpinBox,
     QDialog, QListWidget, QListWidgetItem, QDialogButtonBox,
-    QStyledItemDelegate, QStyle, QCheckBox, QDoubleSpinBox,
+    QStyledItemDelegate, QStyle, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu,
 )
 
 import platform_layer
@@ -891,6 +891,7 @@ class SettingsTab(QWidget):
     profile_loaded = pyqtSignal()   # emitted when a profile replaces the working layers
     overlay_changed = pyqtSignal()  # overlay settings were edited
     overlay_preview = pyqtSignal()  # user pressed "Preview"
+    quit_requested = pyqtSignal()   # user pressed "Quit Unbound"
 
     def __init__(self, config: dict, parent=None):
         super().__init__(parent)
@@ -974,11 +975,28 @@ class SettingsTab(QWidget):
         self.ov_preview_btn = QPushButton("Preview")
         ov_layout.addWidget(self.ov_preview_btn, 6, 0, 1, 2)
         layout.addWidget(ov_group)
+
+        # ── Window ────────────────────────────────────────────────────────────
+        win_group = QGroupBox("Window")
+        win_layout = QVBoxLayout(win_group)
+        self.close_minimizes = QCheckBox("Close button keeps the app running (minimizes to the taskbar)")
+        self.close_minimizes.setChecked(bool(config.get("ui", {}).get("close_minimizes", True)))
+        self.close_minimizes.toggled.connect(self._ui_edited)
+        win_layout.addWidget(self.close_minimizes)
+        win_layout.addWidget(QLabel("The device only works while the app is running."))
+        quit_btn = QPushButton("Quit Unbound")
+        quit_btn.clicked.connect(self.quit_requested.emit)
+        win_layout.addWidget(quit_btn)
+        layout.addWidget(win_group)
         for w, sig in ((self.ov_enabled, "toggled"), (self.ov_corner, "currentIndexChanged"),
                        (self.ov_margin, "valueChanged"), (self.ov_duration, "valueChanged"),
                        (self.ov_opacity, "valueChanged"), (self.ov_font, "valueChanged")):
             getattr(w, sig).connect(self._overlay_edited)
         self.ov_preview_btn.clicked.connect(self.overlay_preview.emit)
+
+    def _ui_edited(self, *_):
+        self._config["ui"] = {"close_minimizes": self.close_minimizes.isChecked()}
+        cfg.save(self._config)
 
     def _overlay_edited(self, *_):
         self._config["overlay"] = {
@@ -1525,6 +1543,9 @@ class MainWindow(QMainWindow):
         # Overlay: fed by the existing button_pressed path (+ dial_turned for the jog wheel)
         self.overlay = overlay_mod.PressOverlay(self._config)
         self.settings_tab.overlay_changed.connect(self.overlay.apply_settings)
+        self._quitting = False
+        self.settings_tab.quit_requested.connect(self.quit_app)
+        self._setup_tray()
         self.settings_tab.overlay_preview.connect(self._preview_overlay)
         self.signals.dial_turned.connect(self._on_dial_turned)
         tabs.addTab(self.settings_tab, "Settings")
@@ -1707,6 +1728,67 @@ class MainWindow(QMainWindow):
         self._layer_id = cfg.DEFAULT_LAYER_ID
         self._populate_layer_tabs()
         self.layer_tabs.setCurrentIndex(0)
+
+    # -- keep running when the window is closed ---------------------------
+
+    def _make_icon(self) -> QIcon:
+        pm = QPixmap(64, 64)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(theme.qc("accent_strong"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(4, 4, 56, 56, 14, 14)
+        p.setPen(theme.qc("text_strong"))
+        p.setFont(QFont("Segoe UI", 28, QFont.Weight.Bold))
+        p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, "U")
+        p.end()
+        return QIcon(pm)
+
+    def _setup_tray(self):
+        icon = self._make_icon()
+        self.setWindowIcon(icon)
+        self._tray = None
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self._tray = QSystemTrayIcon(icon, self)
+        self._tray.setToolTip("Unbound — running")
+        menu = QMenu()
+        show = QAction("Show", menu)
+        show.triggered.connect(self.show_window)
+        quit_ = QAction("Quit", menu)
+        quit_.triggered.connect(self.quit_app)
+        menu.addAction(show)
+        menu.addAction(quit_)
+        self._tray_menu = menu          # keep a reference
+        self._tray.setContextMenu(menu)
+        self._tray.activated.connect(
+            lambda reason: self.show_window()
+            if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
+        self._tray.show()
+
+    def show_window(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_app(self):
+        self._quitting = True
+        QApplication.quit()
+
+    def closeEvent(self, event):
+        """The X button minimizes (the app must keep running for the device to work)
+        unless the user turned that off, chose Quit, or the OS is shutting down."""
+        keep = bool(self._config.get("ui", {}).get("close_minimizes", True))
+        if keep and not self._quitting and not QGuiApplication.instance().isSavingSession():
+            event.ignore()
+            self.showMinimized()
+            return
+        self._quitting = True
+        if self._tray is not None:
+            self._tray.hide()
+        event.accept()
+        QApplication.quit()
 
     def _on_theme_changed(self):
         self.se_widget.refresh_all_styles()

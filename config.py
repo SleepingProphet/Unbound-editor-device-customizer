@@ -48,6 +48,9 @@ DEFAULT_CONFIG = {
         "opacity": 90,           # 10-100 %
         "font_size": 14,         # pt
     },
+    "ui": {
+        "close_minimizes": True,   # X button keeps the app running (device needs it)
+    },
     "layers": {
         DEFAULT_LAYER_ID: {
             "name": "Default",
@@ -114,6 +117,8 @@ def load() -> dict:
     legacy_password = obs_data.pop("password", None)
     merged["obs"].update(obs_data)
     merged["overlay"].update(_clean_overlay(data.get("overlay", {})))
+    if isinstance(data.get("ui", {}).get("close_minimizes"), bool):
+        merged["ui"]["close_minimizes"] = data["ui"]["close_minimizes"]
     merged["layers"] = data.get("layers", merged["layers"])
 
     # Migrate: older configs stored the OBS password in plaintext. Move it to the

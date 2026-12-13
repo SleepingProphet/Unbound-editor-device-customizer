@@ -18,6 +18,7 @@ from actions import system as system_action
 def main():
     qt_app = QApplication(sys.argv)
     qt_app.setStyle("Fusion")
+    qt_app.setQuitOnLastWindowClosed(False)   # the window can be closed; Quit exits (tray / Settings)
 
     window = application.MainWindow()
     window.show()
